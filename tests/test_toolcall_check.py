@@ -1,0 +1,191 @@
+import json
+import socketserver
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+
+class QuickServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # HTTPServer.server_bind does a reverse DNS lookup that can take seconds.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+from toolcall_check.checks import SERVER, WEATHER, inspect
+from toolcall_check.cli import main
+from toolcall_check.client import Stream, assemble
+from toolcall_check.schema import validate
+
+
+def tool_call(name="get_weather", arguments='{"city": "Paris"}', id="call_1"):
+    return {"id": id, "type": "function", "function": {"name": name, "arguments": arguments}}
+
+
+def completion(message, finish_reason="stop"):
+    return {"choices": [{"index": 0, "message": {"role": "assistant", **message}, "finish_reason": finish_reason}]}
+
+
+def chunk(delta, finish_reason=None):
+    return {"choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}]}
+
+
+def good_server(body):
+    """Behaves like a correct server for the weather checks."""
+    if body.get("stream"):
+        return [
+            chunk({"role": "assistant", "tool_calls": [{"index": 0, **tool_call(arguments="")}]}),
+            chunk({"tool_calls": [{"index": 0, "function": {"arguments": '{"city": '}}]}),
+            chunk({"tool_calls": [{"index": 0, "function": {"arguments": '"Paris"}'}}]}),
+            chunk({}, "tool_calls"),
+        ]
+    return completion({"content": None, "tool_calls": [tool_call()]}, "tool_calls")
+
+
+def text_server(body):
+    """Returns the model's raw tool call as text, a common parser failure."""
+    text = '<tool_call>\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n</tool_call>'
+    if body.get("stream"):
+        return [chunk({"content": text}), chunk({}, "stop")]
+    return completion({"content": text})
+
+
+@pytest.fixture
+def serve():
+    servers = []
+
+    def start(respond):
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self._send(200, {"data": [{"id": "fake-model"}]})
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                reply = respond(body)
+                if isinstance(reply, tuple):
+                    self._send(*reply)
+                elif isinstance(reply, list):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    for item in reply:
+                        self.wfile.write(f"data: {json.dumps(item)}\n\n".encode())
+                    self.wfile.write(b"data: [DONE]\n\n")
+                else:
+                    self._send(200, reply)
+
+            def _send(self, status, data):
+                raw = json.dumps(data).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        server = QuickServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+        return f"http://127.0.0.1:{server.server_port}/v1"
+
+    yield start
+    for server in servers:
+        server.shutdown()
+
+
+def run_json(url, *args, capsys):
+    code = main(["--base-url", url, "-n", "1", "--json", *args])
+    return code, json.loads(capsys.readouterr().out)
+
+
+def test_good_server_passes_and_model_is_picked_from_the_list(serve, capsys):
+    url = serve(good_server)
+    code, report = run_json(url, "--only", "single,streaming", capsys=capsys)
+    assert code == 0
+    assert report["model"] == "fake-model"
+    assert [r["status"] for r in report["results"]] == ["pass", "pass"]
+
+
+def test_unparsed_tool_call_is_a_server_problem(serve, capsys):
+    url = serve(text_server)
+    code, report = run_json(url, "-m", "x", "--only", "single,streaming", capsys=capsys)
+    assert code == 1
+    assert report["summary"]["server_problems"] == ["single", "streaming"]
+    texts = [p["text"] for p in report["results"][0]["problems"]]
+    assert "'content' contains raw template markup '<tool_call>'" in texts
+    assert any("did not parse it" in t for t in texts)
+
+
+def test_model_problems_only_fail_with_flag(serve, capsys):
+    url = serve(lambda body: completion({"content": "It is sunny in Paris."}))
+    code, report = run_json(url, "-m", "x", "--only", "single", capsys=capsys)
+    assert code == 0
+    assert report["results"][0]["problems"][0]["kind"] == "model"
+    assert main(["--base-url", url, "-m", "x", "-n", "1", "--only", "single", "--fail-on-model"]) == 1
+
+
+def test_http_error_is_reported_per_check(serve, capsys):
+    url = serve(lambda body: (500, {"error": {"message": "template error"}}))
+    code, report = run_json(url, "-m", "x", "--only", "single", capsys=capsys)
+    assert code == 1
+    problem = report["results"][0]["problems"][0]
+    assert problem["kind"] == SERVER
+    assert "HTTP 500" in problem["text"] and "template error" in problem["text"]
+
+
+def test_unreachable_server_exits_2(capsys):
+    assert main(["--base-url", "http://127.0.0.1:9/v1", "-m", "x", "-n", "1"]) == 2
+    assert "cannot reach" in capsys.readouterr().err
+
+
+def test_assemble_catches_stream_bugs():
+    stream = Stream(
+        chunks=[
+            chunk({"tool_calls": [{"index": 0, "id": "a", "type": "function", "function": {"name": "get_weather"}}]}),
+            chunk({"tool_calls": [{"index": 0, "function": {"name": "get_weather", "arguments": {"city": "Paris"}}}]}),
+            chunk({}, "tool_calls"),
+        ],
+        done=False,
+    )
+    result = assemble(stream)
+    assert result.message["tool_calls"][0]["function"]["name"] == "get_weatherget_weather"
+    assert "stream ended without 'data: [DONE]'" in result.problems
+    assert "streamed 'arguments' is a JSON object instead of a string" in result.problems
+    assert any("sent its name in 2 chunks" in p for p in result.problems)
+
+
+@pytest.mark.parametrize(
+    ("message", "finish", "expected"),
+    [
+        (
+            {"tool_calls": [tool_call(arguments={"city": "Paris"})]},
+            "tool_calls",
+            "is a JSON object instead of a string",
+        ),
+        ({"tool_calls": [tool_call(arguments='{"city":"Paris"}{"city":"Tokyo"}')]}, "tool_calls", "were merged"),
+        ({"tool_calls": [tool_call()]}, "stop", "finish_reason is 'stop'"),
+        ({"tool_calls": [tool_call(id=""), tool_call(id="")]}, "tool_calls", "has no 'id'"),
+        ({"content": "Sure!<|im_end|>"}, "stop", "raw template markup '<|im_end|>'"),
+    ],
+)
+def test_inspect_flags_server_problems(message, finish, expected):
+    problems, _ = inspect(message, finish, [WEATHER])
+    assert any(p.kind == SERVER and expected in p.text for p in problems), problems
+
+
+def test_validate():
+    schema = {
+        "type": "object",
+        "properties": {"n": {"type": "integer"}, "tags": {"type": "array", "items": {"type": "string"}}},
+        "required": ["n"],
+        "additionalProperties": False,
+    }
+    assert validate({"n": 3, "tags": ["a"]}, schema) == []
+    assert validate({"n": True, "x": 1, "tags": [1]}, schema) == [
+        "$.n should be integer, got bool True",
+        "$ has unexpected key 'x'",
+        "$.tags[0] should be string, got int 1",
+    ]
