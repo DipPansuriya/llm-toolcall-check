@@ -47,6 +47,8 @@ jobs:
       - run: pip install -e .
       - run: |
           curl -fsSL https://ollama.com/install.sh | sh
+          # The installer only starts Ollama when systemd is running on the runner.
+          curl -fs http://127.0.0.1:11434/api/version || (ollama serve > ollama.log 2>&1 &)
           for i in $(seq 1 30); do curl -fs http://127.0.0.1:11434/api/version && break; sleep 2; done
           ollama pull qwen3:0.6b
       - name: Run llm-toolcall-check
