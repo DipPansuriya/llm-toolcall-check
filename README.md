@@ -1,4 +1,4 @@
-# toolcall-check
+# llm-toolcall-check
 
 Check whether your local LLM server handles **tool calling** correctly.
 
@@ -6,11 +6,11 @@ Ollama, vLLM, llama.cpp, LM Studio and SGLang all offer an OpenAI-compatible API
 break most often: the tool call comes back as plain text, streamed arguments arrive broken, parallel calls get
 merged, or `tool_choice` is ignored. Your agent then fails with an error that looks like the model's fault.
 
-`toolcall-check` sends a set of small, realistic requests and tells you exactly what went wrong, and **whose fault
+`llm-toolcall-check` sends a set of small, realistic requests and tells you exactly what went wrong, and **whose fault
 it is**: the server's (a bug to report) or the model's (pick another model).
 
 ```console
-$ toolcall-check --server ollama --model qwen3:4b
+$ llm-toolcall-check --server ollama --model qwen3:4b
 Checking qwen3:4b at http://localhost:11434/v1 (3 runs per check)
 
   ✔ single              3/3  One tool call
@@ -36,19 +36,19 @@ Server problems in: choice-required, choice-named, choice-none. These are bugs t
 ## Install
 
 ```sh
-pip install toolcall-check
+pip install llm-toolcall-check
 ```
 
 Python 3.10 or newer. No dependencies.
 
 ## Usage
 
-Start your server, then point `toolcall-check` at it:
+Start your server, then point `llm-toolcall-check` at it:
 
 ```sh
-toolcall-check --server ollama --model qwen3:4b
-toolcall-check --server vllm                     # uses the only model the server lists
-toolcall-check --base-url http://gpu-box:8000/v1 --model Qwen/Qwen3-8B
+llm-toolcall-check --server ollama --model qwen3:4b
+llm-toolcall-check --server vllm                     # uses the only model the server lists
+llm-toolcall-check --base-url http://gpu-box:8000/v1 --model Qwen/Qwen3-8B
 ```
 
 | Option | Meaning |
@@ -56,7 +56,7 @@ toolcall-check --base-url http://gpu-box:8000/v1 --model Qwen/Qwen3-8B
 | `--server NAME` | Default local URL for `ollama`, `vllm`, `sglang`, `llama.cpp` or `lmstudio` |
 | `--base-url URL` | Any OpenAI-compatible base URL (default: `$OPENAI_BASE_URL`, then Ollama) |
 | `-m, --model NAME` | Model to test (default: the only model the server lists) |
-| `--api-key KEY` | API key (default: `$TOOLCALL_CHECK_API_KEY`, then `$OPENAI_API_KEY`) |
+| `--api-key KEY` | API key (default: `$LLM_TOOLCALL_CHECK_API_KEY`, then `$OPENAI_API_KEY`) |
 | `-n, --runs N` | Runs per check (default: 3). Models are not fully deterministic, so failures show as `2/3` |
 | `--only IDS`, `--skip IDS` | Comma-separated check ids, see `--list` |
 | `--markdown` | Print a Markdown table you can paste into a bug report |
@@ -115,13 +115,13 @@ Both are known upstream: [ollama#17921](https://github.com/ollama/ollama/issues/
 Test a model and server combination before you deploy it:
 
 ```yaml
-- run: pip install toolcall-check
-- run: toolcall-check --base-url http://localhost:8000/v1 --model my-model --markdown >> "$GITHUB_STEP_SUMMARY"
+- run: pip install llm-toolcall-check
+- run: llm-toolcall-check --base-url http://localhost:8000/v1 --model my-model --markdown >> "$GITHUB_STEP_SUMMARY"
 ```
 
 ## How it works
 
-`toolcall-check` talks to `/v1/chat/completions` with the Python standard library and looks at the raw JSON, not at
+`llm-toolcall-check` talks to `/v1/chat/completions` with the Python standard library and looks at the raw JSON, not at
 what an SDK makes of it. Streamed replies are put back together the way the OpenAI SDKs do it (string fields are
 concatenated), so it reports what your agent would actually see. Requests use `temperature: 0`.
 

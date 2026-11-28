@@ -49,10 +49,10 @@ jobs:
           curl -fsSL https://ollama.com/install.sh | sh
           for i in $(seq 1 30); do curl -fs http://127.0.0.1:11434/api/version && break; sleep 2; done
           ollama pull qwen3:0.6b
-      - name: Run toolcall-check
+      - name: Run llm-toolcall-check
         run: |
           set +e
-          toolcall-check --server ollama -m qwen3:0.6b -n 1 --markdown > report.md
+          llm-toolcall-check --server ollama -m qwen3:0.6b -n 1 --markdown > report.md
           code=$?
           cat report.md >> "$GITHUB_STEP_SUMMARY"
           cat report.md

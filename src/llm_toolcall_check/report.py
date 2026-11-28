@@ -51,7 +51,7 @@ def markdown(results: list[CheckResult], model: str, base_url: str, runs: int, v
         f"**Model:** `{model}`  ",
         f"**Endpoint:** `{base_url}`  ",
         f"**Runs per check:** {runs}  ",
-        f"**Tool:** [toolcall-check](https://github.com/DipPansuriya/toolcall-check) {version}",
+        f"**Tool:** [llm-toolcall-check](https://github.com/DipPansuriya/llm-toolcall-check) {version}",
         "",
         "| Check | Passed | Problems |",
         "| --- | --- | --- |",

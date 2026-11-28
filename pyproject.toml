@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "toolcall-check"
+name = "llm-toolcall-check"
 dynamic = ["version"]
 description = "Check whether an OpenAI-compatible LLM server handles tool calling correctly"
 readme = "README.md"
@@ -23,14 +23,14 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/DipPansuriya/toolcall-check"
-Issues = "https://github.com/DipPansuriya/toolcall-check/issues"
+Homepage = "https://github.com/DipPansuriya/llm-toolcall-check"
+Issues = "https://github.com/DipPansuriya/llm-toolcall-check/issues"
 
 [project.scripts]
-toolcall-check = "toolcall_check.cli:main"
+llm-toolcall-check = "llm_toolcall_check.cli:main"
 
 [tool.hatch.version]
-path = "src/toolcall_check/__init__.py"
+path = "src/llm_toolcall_check/__init__.py"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

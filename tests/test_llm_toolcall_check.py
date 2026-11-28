@@ -13,10 +13,10 @@ class QuickServer(ThreadingHTTPServer):
         self.server_name, self.server_port = self.server_address[:2]
 
 
-from toolcall_check.checks import SERVER, WEATHER, inspect
-from toolcall_check.cli import main
-from toolcall_check.client import Stream, assemble
-from toolcall_check.schema import validate
+from llm_toolcall_check.checks import SERVER, WEATHER, inspect
+from llm_toolcall_check.cli import main
+from llm_toolcall_check.client import Stream, assemble
+from llm_toolcall_check.schema import validate
 
 
 def tool_call(name="get_weather", arguments='{"city": "Paris"}', id="call_1"):

@@ -24,15 +24,15 @@ SERVERS = {
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="toolcall-check",
+        prog="llm-toolcall-check",
         description="Check whether an OpenAI-compatible LLM server handles tool calling correctly.",
-        epilog="Example: toolcall-check --server ollama --model qwen3:4b",
+        epilog="Example: llm-toolcall-check --server ollama --model qwen3:4b",
     )
     where = parser.add_mutually_exclusive_group()
     where.add_argument("--base-url", help="API base URL, e.g. http://localhost:8000/v1 (default: $OPENAI_BASE_URL)")
     where.add_argument("--server", choices=sorted(SERVERS), help="use the default local URL of a known server")
     parser.add_argument("-m", "--model", help="model name (default: the only model the server lists)")
-    parser.add_argument("--api-key", help="API key (default: $TOOLCALL_CHECK_API_KEY or $OPENAI_API_KEY)")
+    parser.add_argument("--api-key", help="API key (default: $LLM_TOOLCALL_CHECK_API_KEY or $OPENAI_API_KEY)")
     parser.add_argument("-n", "--runs", type=int, default=3, help="runs per check (default: 3)")
     parser.add_argument("--only", help="comma-separated check ids to run")
     parser.add_argument("--skip", help="comma-separated check ids to skip")
@@ -62,16 +62,16 @@ def main(argv: list[str] | None = None) -> int:
     known = {check.id for check in CHECKS}
     unknown = (_ids(args.only) | _ids(args.skip)) - known
     if unknown:
-        sys.stderr.write(f"toolcall-check: unknown check(s): {', '.join(sorted(unknown))}. See --list.\n")
+        sys.stderr.write(f"llm-toolcall-check: unknown check(s): {', '.join(sorted(unknown))}. See --list.\n")
         return 2
     checks = [c for c in CHECKS if (not args.only or c.id in _ids(args.only)) and c.id not in _ids(args.skip)]
     if args.runs < 1:
-        sys.stderr.write("toolcall-check: --runs must be at least 1\n")
+        sys.stderr.write("llm-toolcall-check: --runs must be at least 1\n")
         return 2
 
     base_url = SERVERS[args.server] if args.server else args.base_url or os.environ.get("OPENAI_BASE_URL")
     base_url = base_url or SERVERS["ollama"]
-    api_key = args.api_key or os.environ.get("TOOLCALL_CHECK_API_KEY") or os.environ.get("OPENAI_API_KEY")
+    api_key = args.api_key or os.environ.get("LLM_TOOLCALL_CHECK_API_KEY") or os.environ.get("OPENAI_API_KEY")
     client = Client(base_url, args.model or "", api_key=api_key, timeout=args.timeout)
 
     try:
@@ -79,7 +79,7 @@ def main(argv: list[str] | None = None) -> int:
             models = client.models()
             if len(models) != 1:
                 listed = f": {', '.join(models[:20])}" if models else ""
-                sys.stderr.write(f"toolcall-check: pass --model; the server lists {len(models)} model(s){listed}\n")
+                sys.stderr.write(f"llm-toolcall-check: pass --model; the server lists {len(models)} model(s){listed}\n")
                 return 2
             client.model = models[0]
 
@@ -111,7 +111,7 @@ def main(argv: list[str] | None = None) -> int:
     s = summary(results)
     if args.json:
         report = {
-            "tool": {"name": "toolcall-check", "version": __version__},
+            "tool": {"name": "llm-toolcall-check", "version": __version__},
             "model": client.model,
             "base_url": client.base_url,
             "runs": args.runs,
