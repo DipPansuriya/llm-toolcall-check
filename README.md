@@ -83,6 +83,20 @@ is not reachable).
 | `nested-arguments` | A tool with objects, arrays and enums | Arguments that don't match the schema |
 | `unicode` | "Zürich", streamed | Mangled non-ASCII text such as `ZÃ¼rich` or `\u00fc` |
 | `structured-output` | `response_format: json_schema` | Server doesn't enforce the schema |
+| `choice-auto` | `tool_choice: "auto"` | Server rejects or mishandles the explicit default |
+| `no-tools-given` | A weather question with no `tools` | Server invents tool calls |
+| `parallel-off` | `parallel_tool_calls: false` with two cities | Server still returns several calls |
+| `allowed-tools` | `tool_choice: allowed_tools` (mode `auto`) limited to one of two tools | Server lets the model call a tool outside the list |
+| `allowed-required` | `allowed_tools` with mode `required` | Server ignores it |
+| `tool-name` | A tool named `get-current_weather-v2` | Server rewrites dashes or other valid characters in the name |
+| `strict` | A function with `strict: true` | Arguments that break the schema although `strict` promises they can't |
+| `no-parameters` | A tool with no `parameters` field | Server rejects the tool or loses the call (checked against the same tool with an empty schema) |
+| `result-parts` | A tool result sent as `[{"type": "text", ...}]` | Server drops content-part tool results |
+| `custom-tool` | A `type: "custom"` tool named in `tool_choice` | Server ignores custom tools or returns them as function calls |
+| `legacy-functions` | Deprecated `functions` and `function_call` | Server ignores them or answers with `tool_calls` |
+
+The `strict` check can only catch a server that lets a schema violation through; a pass doesn't prove the server
+enforces the schema.
 
 Every response is also scanned for raw template tokens such as `<tool_call>`, `[TOOL_CALLS]`, `<|python_tag|>` or
 `<|im_end|>`, which mean the server's parser missed something.
