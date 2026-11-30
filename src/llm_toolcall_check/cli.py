@@ -34,6 +34,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-m", "--model", help="model name (default: the only model the server lists)")
     parser.add_argument("--api-key", help="API key (default: $LLM_TOOLCALL_CHECK_API_KEY or $OPENAI_API_KEY)")
     parser.add_argument("-n", "--runs", type=int, default=3, help="runs per check (default: 3)")
+    parser.add_argument(
+        "--controls",
+        action="store_true",
+        help="also send each constraint check without its constraint, to tell enforcement from a model that complies anyway",
+    )
     parser.add_argument("--only", help="comma-separated check ids to run")
     parser.add_argument("--skip", help="comma-separated check ids to skip")
     parser.add_argument("--timeout", type=float, default=120, help="seconds per request (default: 120)")
@@ -112,7 +117,7 @@ def main(argv: list[str] | None = None) -> int:
                 out.write(line(result, out))
                 out.flush()
 
-        results = run_checks(client, checks, args.runs, on_result=progress)
+        results = run_checks(client, checks, args.runs, on_result=progress, controls=args.controls)
     except Unreachable as error:
         sys.stderr.write(f"\ntoolcall-check: {error}\n")
         return 2
@@ -134,6 +139,7 @@ def main(argv: list[str] | None = None) -> int:
             "model": client.model,
             "base_url": client.base_url,
             "runs": args.runs,
+            "controls": args.controls,
             "request_adjustments": client.adjustments(),
             "summary": s,
             "results": [r.to_dict() for r in results],

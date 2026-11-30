@@ -275,3 +275,28 @@ def test_save_exchanges_writes_request_and_reply_per_check(serve, capsys, tmp_pa
     streamed = json.loads((tmp_path / "streaming.json").read_text())
     assert single[0]["request"]["tools"] and single[0]["response"]["choices"]
     assert streamed[0]["request"]["stream"] is True and streamed[0]["done"] is True
+
+
+def test_controls_tell_enforcement_from_a_model_that_complies_anyway(serve, capsys, tmp_path):
+    two_calls = [tool_call(id="a"), tool_call(arguments='{"city": "Tokyo"}', id="b")]
+
+    def enforcing(body):
+        if body.get("parallel_tool_calls") is False:
+            return completion({"content": None, "tool_calls": two_calls[:1]}, "tool_calls")
+        return completion({"content": None, "tool_calls": two_calls}, "tool_calls")
+
+    url = serve(enforcing)
+    args = ("-m", "x", "-n", "2", "--only", "parallel-off,single", "--controls", "--save-exchanges", str(tmp_path))
+    _, report = run_json(url, *args, capsys=capsys)
+    results = {r["id"]: r for r in report["results"]}
+    assert results["parallel-off"]["status"] == "pass"
+    assert results["parallel-off"]["control"] == {"runs": 2, "positive": 2}
+    assert "control" not in results["single"]
+    assert report["summary"]["inconclusive_passes"] == []
+    control = json.loads((tmp_path / "parallel-off.control.json").read_text())
+    assert len(control) == 2 and "parallel_tool_calls" not in control[0]["request"]
+
+    url = serve(lambda body: completion({"content": None, "tool_calls": two_calls[:1]}, "tool_calls"))
+    _, report = run_json(url, "-m", "x", "--only", "parallel-off", "--controls", capsys=capsys)
+    assert report["results"][0]["control"] == {"runs": 1, "positive": 0}
+    assert report["summary"]["inconclusive_passes"] == ["parallel-off"]
