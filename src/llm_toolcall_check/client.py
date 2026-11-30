@@ -38,12 +38,42 @@ class Client:
     ):
         self.base_url = base_url.rstrip("/")
         self.max_tokens = max_tokens
+        # Most servers know only the older 'max_tokens'; OpenAI's reasoning models accept only the newer name.
+        self.max_tokens_field = "max_tokens"
+        # Reasoning models reject any temperature but the default; checks only use it to reduce randomness.
+        self.send_temperature = True
         self.model = model
         self.api_key = api_key
         self.timeout = timeout
 
     def _open(self, body: dict):
-        payload = json.dumps({"model": self.model, "max_tokens": self.max_tokens, **body}).encode()
+        for _ in range(3):
+            if not self.send_temperature:
+                body = {k: v for k, v in body.items() if k != "temperature"}
+            try:
+                return self._send(body)
+            except HTTPProblem as problem:
+                if problem.status != 400:
+                    raise
+                if self.max_tokens_field == "max_tokens" and "max_completion_tokens" in problem.body:
+                    self.max_tokens_field = "max_completion_tokens"
+                elif self.send_temperature and "temperature" in body and "'temperature'" in problem.body:
+                    self.send_temperature = False
+                else:
+                    raise
+        return self._send(body)
+
+    def adjustments(self) -> list[str]:
+        """Request changes made because the server rejected the defaults."""
+        notes = []
+        if self.max_tokens_field != "max_tokens":
+            notes.append("sent max_completion_tokens instead of max_tokens")
+        if not self.send_temperature:
+            notes.append("left out temperature")
+        return notes
+
+    def _send(self, body: dict):
+        payload = json.dumps({"model": self.model, self.max_tokens_field: self.max_tokens, **body}).encode()
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"

@@ -118,6 +118,7 @@ def main(argv: list[str] | None = None) -> int:
             "model": client.model,
             "base_url": client.base_url,
             "runs": args.runs,
+            "request_adjustments": client.adjustments(),
             "summary": s,
             "results": [r.to_dict() for r in results],
         }

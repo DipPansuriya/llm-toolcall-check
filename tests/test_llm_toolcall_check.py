@@ -241,3 +241,28 @@ def test_cut_off_reply_never_passes(serve, capsys):
     _, report = run_json(url, "-m", "x", "--only", "allowed-tools,choice-none", capsys=capsys)
     assert [r["status"] for r in report["results"]] == ["fail", "fail"]
     assert "cut off at the token limit" in report["results"][0]["problems"][0]["text"]
+
+
+def test_adapts_to_reasoning_model_restrictions(serve, capsys):
+    seen = []
+
+    def reasoning_model(body):
+        seen.append(sorted(k for k in body if "tokens" in k or k == "temperature"))
+        if "max_tokens" in body:
+            return 400, {
+                "error": {"message": "Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens' instead."}
+            }
+        if "temperature" in body:
+            return 400, {"error": {"message": "Unsupported value: 'temperature' does not support 0 with this model."}}
+        return good_server(body)
+
+    url = serve(reasoning_model)
+    code, report = run_json(url, "-m", "x", "--only", "single", capsys=capsys)
+    assert code == 0 and report["results"][0]["status"] == "pass"
+    assert seen[:3] == [
+        ["max_tokens", "temperature"],
+        ["max_completion_tokens", "temperature"],
+        ["max_completion_tokens"],
+    ]
+    assert all(keys == ["max_completion_tokens"] for keys in seen[3:])
+    assert report["request_adjustments"] == ["sent max_completion_tokens instead of max_tokens", "left out temperature"]
