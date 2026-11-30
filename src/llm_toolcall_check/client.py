@@ -33,14 +33,17 @@ class Stream:
 
 
 class Client:
-    def __init__(self, base_url: str, model: str, api_key: str | None = None, timeout: float = 120):
+    def __init__(
+        self, base_url: str, model: str, api_key: str | None = None, timeout: float = 120, max_tokens: int = 4096
+    ):
         self.base_url = base_url.rstrip("/")
+        self.max_tokens = max_tokens
         self.model = model
         self.api_key = api_key
         self.timeout = timeout
 
     def _open(self, body: dict):
-        payload = json.dumps({"model": self.model, **body}).encode()
+        payload = json.dumps({"model": self.model, "max_tokens": self.max_tokens, **body}).encode()
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"

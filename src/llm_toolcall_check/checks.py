@@ -190,6 +190,8 @@ def inspect(message: dict, finish_reason, tools: list[dict], *, forced: bool = F
     expected = ("tool_calls", "stop") if forced else ("tool_calls",)
     if raw_calls and finish_reason not in expected:
         problems.append(Problem(SERVER, f"finish_reason is {finish_reason!r} with tool calls, expected 'tool_calls'"))
+    if finish_reason == "length":
+        problems.append(Problem(MODEL, "the reply was cut off at the token limit (finish_reason 'length')"))
     if not raw_calls and finish_reason == "tool_calls":
         problems.append(Problem(SERVER, "finish_reason is 'tool_calls' but there are no tool calls"))
     return problems, calls
@@ -390,9 +392,11 @@ def check_structured_output(client: Client) -> list[Problem]:
         "response_format": {"type": "json_schema", "json_schema": {"name": "person", "strict": True, "schema": PERSON}},
         "temperature": 0,
     }
-    message, _, problems = _first_choice(client.chat(body))
+    message, finish_reason, problems = _first_choice(client.chat(body))
     if problems:
         return problems
+    if finish_reason == "length":
+        return [Problem(MODEL, "the reply was cut off at the token limit (finish_reason 'length')")]
     content = message.get("content") or ""
     try:
         value = json.loads(content)
@@ -588,6 +592,8 @@ def check_legacy_functions(client: Client) -> list[Problem]:
     message, finish_reason, problems = _first_choice(client.chat(body))
     if problems:
         return problems
+    if finish_reason == "length":
+        return [Problem(MODEL, "the reply was cut off at the token limit (finish_reason 'length')")]
     function_call = message.get("function_call")
     if not function_call:
         if message.get("tool_calls"):

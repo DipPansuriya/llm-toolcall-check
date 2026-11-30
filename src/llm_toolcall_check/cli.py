@@ -37,6 +37,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--only", help="comma-separated check ids to run")
     parser.add_argument("--skip", help="comma-separated check ids to skip")
     parser.add_argument("--timeout", type=float, default=120, help="seconds per request (default: 120)")
+    parser.add_argument(
+        "--max-tokens", type=int, default=4096, help="max_tokens sent with each request (default: 4096)"
+    )
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--json", action="store_true", help="print JSON")
     output.add_argument("--markdown", action="store_true", help="print a Markdown table for bug reports")
@@ -72,7 +75,7 @@ def main(argv: list[str] | None = None) -> int:
     base_url = SERVERS[args.server] if args.server else args.base_url or os.environ.get("OPENAI_BASE_URL")
     base_url = base_url or SERVERS["ollama"]
     api_key = args.api_key or os.environ.get("LLM_TOOLCALL_CHECK_API_KEY") or os.environ.get("OPENAI_API_KEY")
-    client = Client(base_url, args.model or "", api_key=api_key, timeout=args.timeout)
+    client = Client(base_url, args.model or "", api_key=api_key, timeout=args.timeout, max_tokens=args.max_tokens)
 
     try:
         if not args.model:

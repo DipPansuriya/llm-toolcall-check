@@ -234,3 +234,10 @@ def test_legacy_function_call_reply_passes(serve, capsys):
     url = serve(lambda body: completion(reply, "function_call"))
     code, report = run_json(url, "-m", "x", "--only", "legacy-functions", capsys=capsys)
     assert code == 0 and report["results"][0]["status"] == "pass"
+
+
+def test_cut_off_reply_never_passes(serve, capsys):
+    url = serve(lambda body: completion({"content": ""}, "length"))
+    _, report = run_json(url, "-m", "x", "--only", "allowed-tools,choice-none", capsys=capsys)
+    assert [r["status"] for r in report["results"]] == ["fail", "fail"]
+    assert "cut off at the token limit" in report["results"][0]["problems"][0]["text"]
