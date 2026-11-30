@@ -189,3 +189,89 @@ def test_validate():
         "$ has unexpected key 'x'",
         "$.tags[0] should be string, got int 1",
     ]
+
+
+def test_strict_schema_violation_is_a_server_problem():
+    from llm_toolcall_check.checks import STRICT_WEATHER
+
+    message = {"tool_calls": [tool_call(arguments='{"city": "Paris", "unit": "kelvin", "country": "FR"}')]}
+    problems, _ = inspect(message, "tool_calls", [STRICT_WEATHER])
+    assert any(p.kind == SERVER and "strict: true was not enforced" in p.text for p in problems), problems
+
+
+def test_custom_and_parameterless_tool_calls_are_read():
+    from llm_toolcall_check.checks import CLOCK, SQL
+
+    custom = {"id": "c1", "type": "custom", "custom": {"name": "run_sql", "input": "SELECT count(*) FROM users"}}
+    problems, calls = inspect({"tool_calls": [custom]}, "tool_calls", [SQL])
+    assert problems == [] and calls == [("run_sql", {"input": "SELECT count(*) FROM users"})]
+    problems, _ = inspect({"tool_calls": [tool_call(name="run_sql", arguments="{}")]}, "tool_calls", [SQL])
+    assert any("came back as type 'function'" in p.text for p in problems), problems
+    problems, calls = inspect({"tool_calls": [tool_call(name="get_time", arguments="{}")]}, "tool_calls", [CLOCK])
+    assert problems == [] and calls == [("get_time", {})]
+
+
+def test_request_options_that_servers_ignore(serve, capsys):
+    def ignores_options(body):
+        if "functions" in body:
+            return completion({"content": None, "tool_calls": [tool_call()]}, "tool_calls")
+        calls = [tool_call(id="a"), tool_call(arguments='{"city": "Tokyo"}', id="b")]
+        if body.get("tool_choice", {}) == "auto" or "allowed_tools" in str(body.get("tool_choice")):
+            calls = [tool_call(name="create_event", arguments="{}", id="a")]
+        return completion({"content": None, "tool_calls": calls}, "tool_calls")
+
+    url = serve(ignores_options)
+    code, report = run_json(url, "-m", "x", "--only", "parallel-off,allowed-tools,legacy-functions", capsys=capsys)
+    assert code == 1
+    texts = {r["id"]: [p["text"] for p in r["problems"]] for r in report["results"]}
+    assert "ignored parallel_tool_calls false and returned 2 tool calls" in texts["parallel-off"]
+    assert "called create_event although allowed_tools only allows get_weather" in texts["allowed-tools"]
+    assert texts["legacy-functions"] == ["answered 'functions' with 'tool_calls' instead of 'function_call'"]
+
+
+def test_legacy_function_call_reply_passes(serve, capsys):
+    reply = {"content": None, "function_call": {"name": "get_weather", "arguments": '{"city": "Paris"}'}}
+    url = serve(lambda body: completion(reply, "function_call"))
+    code, report = run_json(url, "-m", "x", "--only", "legacy-functions", capsys=capsys)
+    assert code == 0 and report["results"][0]["status"] == "pass"
+
+
+def test_cut_off_reply_never_passes(serve, capsys):
+    url = serve(lambda body: completion({"content": ""}, "length"))
+    _, report = run_json(url, "-m", "x", "--only", "allowed-tools,choice-none", capsys=capsys)
+    assert [r["status"] for r in report["results"]] == ["fail", "fail"]
+    assert "cut off at the token limit" in report["results"][0]["problems"][0]["text"]
+
+
+def test_adapts_to_reasoning_model_restrictions(serve, capsys):
+    seen = []
+
+    def reasoning_model(body):
+        seen.append(sorted(k for k in body if "tokens" in k or k == "temperature"))
+        if "max_tokens" in body:
+            return 400, {
+                "error": {"message": "Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens' instead."}
+            }
+        if "temperature" in body:
+            return 400, {"error": {"message": "Unsupported value: 'temperature' does not support 0 with this model."}}
+        return good_server(body)
+
+    url = serve(reasoning_model)
+    code, report = run_json(url, "-m", "x", "--only", "single", capsys=capsys)
+    assert code == 0 and report["results"][0]["status"] == "pass"
+    assert seen[:3] == [
+        ["max_tokens", "temperature"],
+        ["max_completion_tokens", "temperature"],
+        ["max_completion_tokens"],
+    ]
+    assert all(keys == ["max_completion_tokens"] for keys in seen[3:])
+    assert report["request_adjustments"] == ["sent max_completion_tokens instead of max_tokens", "left out temperature"]
+
+
+def test_save_exchanges_writes_request_and_reply_per_check(serve, capsys, tmp_path):
+    url = serve(good_server)
+    run_json(url, "-m", "x", "--only", "single,streaming", "--save-exchanges", str(tmp_path), capsys=capsys)
+    single = json.loads((tmp_path / "single.json").read_text())
+    streamed = json.loads((tmp_path / "streaming.json").read_text())
+    assert single[0]["request"]["tools"] and single[0]["response"]["choices"]
+    assert streamed[0]["request"]["stream"] is True and streamed[0]["done"] is True

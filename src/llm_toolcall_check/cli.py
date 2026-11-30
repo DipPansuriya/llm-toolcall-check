@@ -37,13 +37,28 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--only", help="comma-separated check ids to run")
     parser.add_argument("--skip", help="comma-separated check ids to skip")
     parser.add_argument("--timeout", type=float, default=120, help="seconds per request (default: 120)")
+    parser.add_argument(
+        "--max-tokens", type=int, default=4096, help="max_tokens sent with each request (default: 4096)"
+    )
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--json", action="store_true", help="print JSON")
     output.add_argument("--markdown", action="store_true", help="print a Markdown table for bug reports")
+    parser.add_argument("--save-exchanges", metavar="DIR", help="save every request and reply as DIR/<check>.json")
     parser.add_argument("--fail-on-model", action="store_true", help="also exit 1 on model problems")
     parser.add_argument("--list", action="store_true", help="list the checks and exit")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return parser
+
+
+def save_exchanges(directory: str, exchanges: list[dict]) -> None:
+    by_check: dict[str, list[dict]] = {}
+    for exchange in exchanges:
+        by_check.setdefault(exchange.pop("check") or "setup", []).append(exchange)
+    os.makedirs(directory, exist_ok=True)
+    for check_id, items in by_check.items():
+        with open(os.path.join(directory, f"{check_id}.json"), "w", encoding="utf-8") as file:
+            json.dump(items, file, indent=2, ensure_ascii=False)
+            file.write("\n")
 
 
 def _ids(value: str | None) -> set[str]:
@@ -72,7 +87,9 @@ def main(argv: list[str] | None = None) -> int:
     base_url = SERVERS[args.server] if args.server else args.base_url or os.environ.get("OPENAI_BASE_URL")
     base_url = base_url or SERVERS["ollama"]
     api_key = args.api_key or os.environ.get("LLM_TOOLCALL_CHECK_API_KEY") or os.environ.get("OPENAI_API_KEY")
-    client = Client(base_url, args.model or "", api_key=api_key, timeout=args.timeout)
+    client = Client(base_url, args.model or "", api_key=api_key, timeout=args.timeout, max_tokens=args.max_tokens)
+    if args.save_exchanges:
+        client.exchanges = []
 
     try:
         if not args.model:
@@ -106,6 +123,8 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write("\ntoolcall-check: interrupted\n")
         return 130
 
+    if args.save_exchanges:
+        save_exchanges(args.save_exchanges, client.exchanges)
     if args.json or args.markdown:
         sys.stderr.write("\n")
     s = summary(results)
@@ -115,6 +134,7 @@ def main(argv: list[str] | None = None) -> int:
             "model": client.model,
             "base_url": client.base_url,
             "runs": args.runs,
+            "request_adjustments": client.adjustments(),
             "summary": s,
             "results": [r.to_dict() for r in results],
         }

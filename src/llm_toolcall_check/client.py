@@ -33,14 +33,56 @@ class Stream:
 
 
 class Client:
-    def __init__(self, base_url: str, model: str, api_key: str | None = None, timeout: float = 120):
+    def __init__(
+        self, base_url: str, model: str, api_key: str | None = None, timeout: float = 120, max_tokens: int = 4096
+    ):
         self.base_url = base_url.rstrip("/")
+        self.max_tokens = max_tokens
+        # Most servers know only the older 'max_tokens'; OpenAI's reasoning models accept only the newer name.
+        self.max_tokens_field = "max_tokens"
+        # Reasoning models reject any temperature but the default; checks only use it to reduce randomness.
+        self.send_temperature = True
         self.model = model
         self.api_key = api_key
         self.timeout = timeout
+        # When a list, every exchange is appended to it, tagged with `label` (the running check).
+        self.exchanges: list[dict] | None = None
+        self.label: str | None = None
+        self._payload: dict = {}
+
+    def _record(self, **reply) -> None:
+        if self.exchanges is not None:
+            self.exchanges.append({"check": self.label, "request": self._payload, **reply})
 
     def _open(self, body: dict):
-        payload = json.dumps({"model": self.model, **body}).encode()
+        for _ in range(3):
+            if not self.send_temperature:
+                body = {k: v for k, v in body.items() if k != "temperature"}
+            try:
+                return self._send(body)
+            except HTTPProblem as problem:
+                if problem.status != 400:
+                    raise
+                if self.max_tokens_field == "max_tokens" and "max_completion_tokens" in problem.body:
+                    self.max_tokens_field = "max_completion_tokens"
+                elif self.send_temperature and "temperature" in body and "'temperature'" in problem.body:
+                    self.send_temperature = False
+                else:
+                    raise
+        return self._send(body)
+
+    def adjustments(self) -> list[str]:
+        """Request changes made because the server rejected the defaults."""
+        notes = []
+        if self.max_tokens_field != "max_tokens":
+            notes.append("sent max_completion_tokens instead of max_tokens")
+        if not self.send_temperature:
+            notes.append("left out temperature")
+        return notes
+
+    def _send(self, body: dict):
+        self._payload = {"model": self.model, self.max_tokens_field: self.max_tokens, **body}
+        payload = json.dumps(self._payload).encode()
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
@@ -73,16 +115,31 @@ class Client:
 
     def chat(self, body: dict) -> dict:
         try:
-            with self._open(body) as response:
-                raw = response.read()
-        except (http.client.HTTPException, ConnectionError) as error:
-            raise HTTPProblem(0, f"response was cut off ({type(error).__name__})") from None
-        try:
-            return json.loads(raw)
-        except ValueError:
-            raise HTTPProblem(response.status, f"response is not JSON: {raw[:200]!r}") from None
+            try:
+                with self._open(body) as response:
+                    raw = response.read()
+            except (http.client.HTTPException, ConnectionError) as error:
+                raise HTTPProblem(0, f"response was cut off ({type(error).__name__})") from None
+            try:
+                data = json.loads(raw)
+            except ValueError:
+                raise HTTPProblem(response.status, f"response is not JSON: {raw[:200]!r}") from None
+        except HTTPProblem as problem:
+            self._record(error={"status": problem.status, "body": problem.body})
+            raise
+        self._record(response=data)
+        return data
 
     def stream(self, body: dict) -> Stream:
+        try:
+            result = self._stream(body)
+        except HTTPProblem as problem:
+            self._record(error={"status": problem.status, "body": problem.body})
+            raise
+        self._record(stream=result.chunks, done=result.done, bad_lines=result.bad_lines)
+        return result
+
+    def _stream(self, body: dict) -> Stream:
         result = Stream()
         try:
             with self._open({**body, "stream": True}) as response:

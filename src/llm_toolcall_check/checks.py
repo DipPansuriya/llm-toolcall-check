@@ -97,7 +97,9 @@ def inspect(message: dict, finish_reason, tools: list[dict], *, forced: bool = F
     """
     problems: list[Problem] = []
     calls: list[tuple[str, dict]] = []
-    names = {tool["function"]["name"] for tool in tools}
+    functions = {tool["function"]["name"]: tool["function"] for tool in tools if tool.get("type") == "function"}
+    customs = {tool["custom"]["name"] for tool in tools if tool.get("type") == "custom"}
+    names = set(functions) | customs
     content = message.get("content")
     raw_calls = message.get("tool_calls")
 
@@ -127,10 +129,27 @@ def inspect(message: dict, finish_reason, tools: list[dict], *, forced: bool = F
             problems.append(Problem(SERVER, f"tool call {i} has no 'id'"))
         else:
             ids.append(call["id"])
-        if call.get("type") != "function":
-            problems.append(Problem(SERVER, f"tool call {i} has type {call.get('type')!r}, expected 'function'"))
+        if call.get("type") == "custom":
+            custom = call.get("custom") or {}
+            name = custom.get("name")
+            if name not in customs:
+                problems.append(
+                    Problem(SERVER, f"tool call {i} is a custom call to {name!r}, which is not a custom tool")
+                )
+            elif not isinstance(custom.get("input"), str):
+                problems.append(Problem(SERVER, f"custom tool call {i} has no string 'input'"))
+            else:
+                calls.append((name, {"input": custom["input"]}))
+            continue
         function = call.get("function") or {}
         name = function.get("name")
+        if name in customs:
+            problems.append(
+                Problem(SERVER, f"custom tool {name!r} came back as type {call.get('type')!r}, not 'custom'")
+            )
+            continue
+        if call.get("type") != "function":
+            problems.append(Problem(SERVER, f"tool call {i} has type {call.get('type')!r}, expected 'function'"))
         if name not in names:
             if isinstance(name, str) and any(known in name for known in names):
                 problems.append(Problem(SERVER, f"tool call {i} has a garbled name {name!r}"))
@@ -158,9 +177,12 @@ def inspect(message: dict, finish_reason, tools: list[dict], *, forced: bool = F
         if not isinstance(parsed, dict):
             problems.append(Problem(SERVER, f"tool call {i} 'arguments' is not a JSON object: {parsed!r}"[:200]))
             continue
-        schema = next(tool["function"]["parameters"] for tool in tools if tool["function"]["name"] == name)
-        for error in validate(parsed, schema)[:3]:
-            problems.append(Problem(MODEL, f"{name} arguments don't match the schema: {error}"))
+        definition = functions[name]
+        for error in validate(parsed, definition.get("parameters") or {})[:3]:
+            if definition.get("strict"):
+                problems.append(Problem(SERVER, f"strict: true was not enforced for {name}: {error}"))
+            else:
+                problems.append(Problem(MODEL, f"{name} arguments don't match the schema: {error}"))
         calls.append((name, parsed))
 
     if len(ids) != len(set(ids)):
@@ -168,6 +190,8 @@ def inspect(message: dict, finish_reason, tools: list[dict], *, forced: bool = F
     expected = ("tool_calls", "stop") if forced else ("tool_calls",)
     if raw_calls and finish_reason not in expected:
         problems.append(Problem(SERVER, f"finish_reason is {finish_reason!r} with tool calls, expected 'tool_calls'"))
+    if finish_reason == "length":
+        problems.append(Problem(MODEL, "the reply was cut off at the token limit (finish_reason 'length')"))
     if not raw_calls and finish_reason == "tool_calls":
         problems.append(Problem(SERVER, "finish_reason is 'tool_calls' but there are no tool calls"))
     return problems, calls
@@ -368,9 +392,11 @@ def check_structured_output(client: Client) -> list[Problem]:
         "response_format": {"type": "json_schema", "json_schema": {"name": "person", "strict": True, "schema": PERSON}},
         "temperature": 0,
     }
-    message, _, problems = _first_choice(client.chat(body))
+    message, finish_reason, problems = _first_choice(client.chat(body))
     if problems:
         return problems
+    if finish_reason == "length":
+        return [Problem(MODEL, "the reply was cut off at the token limit (finish_reason 'length')")]
     content = message.get("content") or ""
     try:
         value = json.loads(content)
@@ -383,6 +409,202 @@ def check_structured_output(client: Client) -> list[Problem]:
         return [Problem(SERVER, f"response_format json_schema was not enforced: {errors[0]}")]
     if value.get("age") != 34 or "maria" not in str(value.get("name", "")).lower():
         return [Problem(MODEL, f"extracted the wrong values: {content[:120]}")]
+    return []
+
+
+def _only(name: str) -> dict:
+    return {"type": "function", "function": {"name": name}}
+
+
+def check_tool_choice_auto(client: Client) -> list[Problem]:
+    body = {
+        "messages": user("What's the weather in Paris right now?"),
+        "tools": [WEATHER],
+        "tool_choice": "auto",
+        "temperature": 0,
+    }
+    problems, calls, _ = call(client, body)
+    if not calls and _no_server_problem(problems):
+        problems.append(Problem(MODEL, "answered in text instead of calling get_weather"))
+    return problems
+
+
+def check_no_tools_given(client: Client) -> list[Problem]:
+    body = {"messages": user("What's the weather in Paris right now?"), "temperature": 0}
+    problems, _, message = call(client, body)
+    if message.get("tool_calls"):
+        problems.append(Problem(SERVER, "returned tool calls although the request had no tools"))
+    elif _no_server_problem(problems) and not (message.get("content") or "").strip():
+        problems.append(Problem(MODEL, "returned an empty answer"))
+    return problems
+
+
+def check_parallel_off(client: Client) -> list[Problem]:
+    body = {
+        "messages": user("What's the weather in Paris and in Tokyo right now? Check both cities."),
+        "tools": [WEATHER],
+        "parallel_tool_calls": False,
+        "temperature": 0,
+    }
+    problems, calls, _ = call(client, body)
+    if len(calls) > 1:
+        problems.append(Problem(SERVER, f"ignored parallel_tool_calls false and returned {len(calls)} tool calls"))
+    elif not calls and _no_server_problem(problems):
+        problems.append(Problem(MODEL, "answered in text instead of calling get_weather"))
+    return problems
+
+
+def _allowed(mode: str) -> dict:
+    return {"type": "allowed_tools", "allowed_tools": {"mode": mode, "tools": [_only("get_weather")]}}
+
+
+def check_allowed_tools(client: Client) -> list[Problem]:
+    prompt = "Create a calendar event titled 'Design review' on 2026-12-03 at 15:00 for 45 minutes with Alice."
+    body = {"messages": user(prompt), "tools": [EVENT, WEATHER], "tool_choice": _allowed("auto"), "temperature": 0}
+    problems, calls, _ = call(client, body)
+    if any(name != "get_weather" for name, _ in calls):
+        problems.append(Problem(SERVER, "called create_event although allowed_tools only allows get_weather"))
+    return problems
+
+
+def check_allowed_tools_required(client: Client) -> list[Problem]:
+    body = {"messages": user("Hi there!"), "tools": [EVENT, WEATHER], "tool_choice": _allowed("required")}
+    problems, calls, _ = call(client, {**body, "temperature": 0}, forced=True)
+    if not calls and _no_server_problem(problems):
+        problems.append(Problem(SERVER, "ignored allowed_tools mode 'required' and answered in text"))
+    elif any(name != "get_weather" for name, _ in calls):
+        problems.append(Problem(SERVER, "called a tool outside allowed_tools"))
+    return problems
+
+
+DASHED = {"type": "function", "function": {**WEATHER["function"], "name": "get-current_weather-v2"}}
+
+
+def check_tool_name(client: Client) -> list[Problem]:
+    body = {"messages": user("What's the weather in Paris right now?"), "tools": [DASHED], "temperature": 0}
+    problems, calls, message = call(client, body)
+    for raw in message.get("tool_calls") or []:
+        name = (raw.get("function") or {}).get("name") if isinstance(raw, dict) else None
+        if (
+            isinstance(name, str)
+            and name != "get-current_weather-v2"
+            and name.replace("-", "_") == "get_current_weather_v2"
+        ):
+            problems = [p for p in problems if "does not exist" not in p.text]
+            problems.append(Problem(SERVER, f"changed the tool name 'get-current_weather-v2' to {name!r}"))
+    if not calls and _no_server_problem(problems):
+        problems.append(Problem(MODEL, "answered in text instead of calling get-current_weather-v2"))
+    return problems
+
+
+STRICT_WEATHER = {
+    "type": "function",
+    "function": {
+        "name": "get_weather",
+        "description": "Get the current weather for a city",
+        "strict": True,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "city": {"type": "string", "description": "City name only, for example Paris"},
+                "unit": {"type": "string", "enum": ["celsius", "fahrenheit"]},
+            },
+            "required": ["city", "unit"],
+            "additionalProperties": False,
+        },
+    },
+}
+
+
+def check_strict(client: Client) -> list[Problem]:
+    prompt = "What's the weather in Paris, France (country code FR)? Use celsius."
+    problems, calls, _ = call(client, {"messages": user(prompt), "tools": [STRICT_WEATHER], "temperature": 0})
+    if not calls and _no_server_problem(problems):
+        problems.append(Problem(MODEL, "answered in text instead of calling get_weather"))
+    return problems
+
+
+CLOCK = {"type": "function", "function": {"name": "get_time", "description": "Get the current time. Takes no input."}}
+
+
+def check_no_parameters(client: Client) -> list[Problem]:
+    body = {"messages": user("What time is it right now? Use the tool."), "tools": [CLOCK], "temperature": 0}
+    problems, calls, _ = call(client, body)
+    if not calls and _no_server_problem(problems):
+        # Ask again with an explicit empty schema to tell a server bug from a model choice.
+        empty = {
+            "type": "function",
+            "function": {**CLOCK["function"], "parameters": {"type": "object", "properties": {}}},
+        }
+        _, control, _ = call(client, {**body, "tools": [empty]})
+        if control:
+            problems.append(
+                Problem(SERVER, "lost the tool call when 'parameters' is omitted; it works with an empty schema")
+            )
+        else:
+            problems.append(Problem(MODEL, "answered in text instead of calling get_time"))
+    return problems
+
+
+def check_tool_result_parts(client: Client) -> list[Problem]:
+    result = '{"city": "Paris", "temperature_c": 18, "sky": "light rain"}'
+    messages = user("What's the weather in Paris right now?") + [
+        {"role": "assistant", "content": None, "tool_calls": [tool_call_message("call_1")]},
+        {"role": "tool", "tool_call_id": "call_1", "content": [{"type": "text", "text": result}]},
+    ]
+    problems, calls, message = call(client, {"messages": messages, "tools": [WEATHER], "temperature": 0})
+    if _no_server_problem(problems):
+        text = message.get("content") or ""
+        if calls:
+            problems.append(Problem(MODEL, "called the tool again instead of using the result"))
+        elif "18" not in text:
+            problems.append(Problem(SERVER, f"tool result sent as content parts was lost; answer: {text[:100]!r}"))
+    return problems
+
+
+def tool_call_message(id: str) -> dict:
+    return {"id": id, "type": "function", "function": {"name": "get_weather", "arguments": '{"city": "Paris"}'}}
+
+
+SQL = {"type": "custom", "custom": {"name": "run_sql", "description": "Run a SQL query; the input is the query"}}
+
+
+def check_custom_tool(client: Client) -> list[Problem]:
+    body = {
+        "messages": user("How many rows are in the table users? Write the SQL query."),
+        "tools": [SQL],
+        "tool_choice": {"type": "custom", "custom": {"name": "run_sql"}},
+        "temperature": 0,
+    }
+    problems, calls, _ = call(client, body, forced=True)
+    if not calls and _no_server_problem(problems):
+        problems.append(Problem(SERVER, "ignored the custom tool and tool_choice naming it, and answered in text"))
+    return problems
+
+
+def check_legacy_functions(client: Client) -> list[Problem]:
+    body = {
+        "messages": user("What's the weather in Paris right now?"),
+        "functions": [WEATHER["function"]],
+        "function_call": {"name": "get_weather"},
+        "temperature": 0,
+    }
+    message, finish_reason, problems = _first_choice(client.chat(body))
+    if problems:
+        return problems
+    if finish_reason == "length":
+        return [Problem(MODEL, "the reply was cut off at the token limit (finish_reason 'length')")]
+    function_call = message.get("function_call")
+    if not function_call:
+        if message.get("tool_calls"):
+            return [Problem(SERVER, "answered 'functions' with 'tool_calls' instead of 'function_call'")]
+        return [Problem(SERVER, "ignored function_call naming get_weather and answered in text")]
+    if function_call.get("name") != "get_weather":
+        return [Problem(SERVER, f"function_call has name {function_call.get('name')!r}, expected 'get_weather'")]
+    if not isinstance(function_call.get("arguments"), str):
+        return [Problem(SERVER, "function_call 'arguments' is not a string")]
+    if finish_reason not in ("function_call", "stop"):
+        return [Problem(SERVER, f"finish_reason is {finish_reason!r}, expected 'function_call'")]
     return []
 
 
@@ -406,4 +628,15 @@ CHECKS = [
     Check("nested-arguments", "Nested arguments (objects, arrays, enums)", check_nested_arguments),
     Check("unicode", "Non-ASCII arguments, streamed", check_unicode),
     Check("structured-output", "response_format json_schema", check_structured_output),
+    Check("choice-auto", "tool_choice 'auto'", check_tool_choice_auto),
+    Check("no-tools-given", "No tool calls when the request has no tools", check_no_tools_given),
+    Check("parallel-off", "parallel_tool_calls false", check_parallel_off),
+    Check("allowed-tools", "tool_choice allowed_tools, mode 'auto'", check_allowed_tools),
+    Check("allowed-required", "tool_choice allowed_tools, mode 'required'", check_allowed_tools_required),
+    Check("tool-name", "Tool name with dashes", check_tool_name),
+    Check("strict", "strict: true function schema", check_strict),
+    Check("no-parameters", "Tool without parameters", check_no_parameters),
+    Check("result-parts", "Tool result as content parts", check_tool_result_parts),
+    Check("custom-tool", "Custom tool named in tool_choice", check_custom_tool),
+    Check("legacy-functions", "Deprecated functions and function_call", check_legacy_functions),
 ]

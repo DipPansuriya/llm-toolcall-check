@@ -2,7 +2,7 @@
 
 Check whether your local LLM server handles **tool calling** correctly.
 
-Ollama, vLLM, llama.cpp, LM Studio and SGLang all offer an OpenAI-compatible API, but tool calling is where they
+Ollama, vLLM, SGLang, llama.cpp, LM Studio and mlx-lm all offer an OpenAI-compatible API, but tool calling is where they
 break most often: the tool call comes back as plain text, streamed arguments arrive broken, parallel calls get
 merged, or `tool_choice` is ignored. Your agent then fails with an error that looks like the model's fault.
 
@@ -15,22 +15,21 @@ Checking qwen3:4b at http://localhost:11434/v1 (3 runs per check)
 
   ✔ single              3/3  One tool call
   ✔ streaming           3/3  One tool call, streamed
-  ✔ parallel            3/3  Two tool calls in one reply
-  ✔ parallel-streaming  3/3  Two tool calls, streamed
-  ✔ tool-result         3/3  Answer from a tool result
-  ✔ no-tool             3/3  No tool call when none is needed
+  ...
   ✖ choice-required     0/3  tool_choice 'required'
       server: ignored tool_choice 'required' and answered in text (3x)
-  ✖ choice-named        0/3  tool_choice naming a function
-      server: ignored tool_choice naming get_weather and answered in text (3x)
   ✖ choice-none         0/3  tool_choice 'none'
       server: ignored tool_choice 'none' and called a tool (3x)
-  ✔ nested-arguments    3/3  Nested arguments (objects, arrays, enums)
-  ✔ unicode             3/3  Non-ASCII arguments, streamed
-  ✔ structured-output   3/3  response_format json_schema
+  ✖ parallel-off        0/3  parallel_tool_calls false
+      server: ignored parallel_tool_calls false and returned 2 tool calls (3x)
+  ✖ allowed-tools       0/3  tool_choice allowed_tools, mode 'auto'
+      server: called create_event although allowed_tools only allows get_weather (3x)
+  ✖ no-parameters       0/3  Tool without parameters
+      server: lost the tool call when 'parameters' is omitted; it works with an empty schema (3x)
+  ...
 
-Passed 9 of 12 checks.
-Server problems in: choice-required, choice-named, choice-none. These are bugs to report to the server.
+Passed 14 of 23 checks.
+Server problems in: choice-required, choice-named, choice-none, parallel-off, allowed-tools, allowed-required, no-parameters, custom-tool, legacy-functions. These are bugs to report to the server.
 ```
 
 ## Install
@@ -63,6 +62,8 @@ llm-toolcall-check --base-url http://gpu-box:8000/v1 --model Qwen/Qwen3-8B
 | `--json` | Print JSON |
 | `--fail-on-model` | Also exit 1 when only the model made mistakes |
 | `--timeout SECONDS` | Per request (default: 120) |
+| `--max-tokens N` | `max_tokens` sent with each request (default: 4096), so short server defaults don't cut replies off |
+| `--save-exchanges DIR` | Save every request and reply as `DIR/<check>.json`, to attach to bug reports |
 
 Exit codes: `0` no server problems, `1` server problems found, `2` the check could not run (for example the server
 is not reachable).
@@ -83,6 +84,20 @@ is not reachable).
 | `nested-arguments` | A tool with objects, arrays and enums | Arguments that don't match the schema |
 | `unicode` | "Zürich", streamed | Mangled non-ASCII text such as `ZÃ¼rich` or `\u00fc` |
 | `structured-output` | `response_format: json_schema` | Server doesn't enforce the schema |
+| `choice-auto` | `tool_choice: "auto"` | Server rejects or mishandles the explicit default |
+| `no-tools-given` | A weather question with no `tools` | Server invents tool calls |
+| `parallel-off` | `parallel_tool_calls: false` with two cities | Server still returns several calls |
+| `allowed-tools` | `tool_choice: allowed_tools` (mode `auto`) limited to one of two tools | Server lets the model call a tool outside the list |
+| `allowed-required` | `allowed_tools` with mode `required` | Server ignores it |
+| `tool-name` | A tool named `get-current_weather-v2` | Server rewrites dashes or other valid characters in the name |
+| `strict` | A function with `strict: true` | Arguments that break the schema although `strict` promises they can't |
+| `no-parameters` | A tool with no `parameters` field | Server rejects the tool or loses the call (checked against the same tool with an empty schema) |
+| `result-parts` | A tool result sent as `[{"type": "text", ...}]` | Server drops content-part tool results |
+| `custom-tool` | A `type: "custom"` tool named in `tool_choice` | Server ignores custom tools or returns them as function calls |
+| `legacy-functions` | Deprecated `functions` and `function_call` | Server ignores them or answers with `tool_calls` |
+
+The `strict` check can only catch a server that lets a schema violation through; a pass doesn't prove the server
+enforces the schema.
 
 Every response is also scanned for raw template tokens such as `<tool_call>`, `[TOOL_CALLS]`, `<|python_tag|>` or
 `<|im_end|>`, which mean the server's parser missed something.
@@ -95,20 +110,32 @@ Every response is also scanned for raw template tokens such as `<tool_call>`, `[
 - **model**: the server did its job, but the model chose badly: no tool call, the wrong tool, or arguments that
   don't match the schema. Try a bigger model or a different quantization.
 
-## Same model, different servers
+## Results across servers
 
-Qwen3 4B (Q4_K_M), 3 runs per check, November 2026:
+We ran all 23 checks against six servers with four model families (17 configurations), plus OpenAI's API as a
+reference. OpenAI passes every check. Every open configuration has between 3 and 23 server failures, and most of
+them are silent: the server returns HTTP 200 and ignores the option.
 
-| Check | Ollama 0.40.18 | llama.cpp 1.1.0 (`--jinja`) |
-| --- | --- | --- |
-| single, streaming, parallel, tool-result, no-tool | ✔ | ✔ |
-| choice-required | ✖ ignored | ✔ |
-| choice-named | ✖ ignored | ✔ |
-| choice-none | ✖ still calls tools | ✖ tool call leaks into `content` as `<tool_call>…` |
-| nested-arguments, unicode, structured-output | ✔ | ✔ |
+| Check | llama.cpp | LM Studio | mlx-lm | Ollama | SGLang | vLLM |
+| --- | --- | --- | --- | --- | --- | --- |
+| choice-none | ✖ leaks markup | ✔ | ✖ ignored | ✖ ignored | ✔ | ✖ leaks markup |
+| choice-named | ✖ ignored | ✖ rejected | ✖ ignored | ✖ ignored | ✔ | ✔ |
+| choice-required | ✔ | ✖ ignored | ✖ ignored | ✖ ignored | ✔ | ✔ |
+| no-parameters | ✔ | ✔ | ✔ | ✖ lost call | ✔ | ✔ |
+| parallel-off | ✖ ignored | ✖ ignored | ✖ ignored | ✖ ignored | ✖ ignored | ✔ |
+| structured-output | ✔ | ✔ | ✖ ignored | ✖ rejected | ✔ | ✔ |
+| allowed-tools | ✖ ignored | ✖ rejected | ✖ ignored | ✖ ignored | ✖ rejected | ✖ rejected |
+| custom-tool | ✖ HTTP 500 | ✖ rejected | ✖ broken | ✖ ignored | ✖ rejected | ✖ rejected |
+| legacy-functions | ✖ ignored | ✖ ignored | ✖ ignored | ✖ ignored | ✖ ignored | ✖ ignored |
 
-Both are known upstream: [ollama#17921](https://github.com/ollama/ollama/issues/17921) and
-[llama.cpp#30434](https://github.com/ggml-org/llama.cpp/pull/30434).
+Worst result over the models tested, with mlx-lm's gpt-oss-20b run left out (mlx-lm does not parse gpt-oss output
+at all, so it fails every check). `allowed-required` matches `allowed-tools`; checks every server passes are left out. Versions: llama.cpp build 12774,
+LM Studio 0.4.29, mlx-lm 0.32.2, Ollama 0.40.19, SGLang 0.5.23, vLLM 0.34.0. The paper, every request and
+response, and the scripts are in [toolcall-conformance](https://github.com/DipPansuriya/toolcall-conformance).
+
+Some of these are known upstream, for example [ollama#17921](https://github.com/ollama/ollama/issues/17921),
+[llama.cpp#30434](https://github.com/ggml-org/llama.cpp/pull/30434) and
+[mlx-lm#875](https://github.com/ml-explore/mlx-lm/issues/875).
 
 ## Use in CI
 
