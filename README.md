@@ -64,6 +64,7 @@ llm-toolcall-check --base-url http://gpu-box:8000/v1 --model Qwen/Qwen3-8B
 | `--timeout SECONDS` | Per request (default: 120) |
 | `--max-tokens N` | `max_tokens` sent with each request (default: 4096), so short server defaults don't cut replies off |
 | `--save-exchanges DIR` | Save every request and reply as `DIR/<check>.json`, to attach to bug reports |
+| `--controls` | Also send each constraint check without its constraint, to tell real enforcement from a model that complies anyway (see below) |
 
 Exit codes: `0` no server problems, `1` server problems found, `2` the check could not run (for example the server
 is not reachable).
@@ -90,14 +91,21 @@ is not reachable).
 | `allowed-tools` | `tool_choice: allowed_tools` (mode `auto`) limited to one of two tools | Server lets the model call a tool outside the list |
 | `allowed-required` | `allowed_tools` with mode `required` | Server ignores it |
 | `tool-name` | A tool named `get-current_weather-v2` | Server rewrites dashes or other valid characters in the name |
-| `strict` | A function with `strict: true` | Arguments that break the schema although `strict` promises they can't |
+| `strict` | A function with `strict: true` and a unit enum, forced with `tool_choice: "required"`, asking for kelvin | Arguments that break the schema although `strict` promises they can't |
 | `no-parameters` | A tool with no `parameters` field | Server rejects the tool or loses the call (checked against the same tool with an empty schema) |
 | `result-parts` | A tool result sent as `[{"type": "text", ...}]` | Server drops content-part tool results |
 | `custom-tool` | A `type: "custom"` tool named in `tool_choice` | Server ignores custom tools or returns them as function calls |
 | `legacy-functions` | Deprecated `functions` and `function_call` | Server ignores them or answers with `tool_calls` |
 
-The `strict` check can only catch a server that lets a schema violation through; a pass doesn't prove the server
-enforces the schema.
+### Does a pass prove enforcement?
+
+Not always. If the model never calls two tools, `parallel_tool_calls: false` passes whether or not the server
+enforces it. With `--controls`, each of the nine constraint checks (`choice-*`, `allowed-*`, `parallel-off`,
+`structured-output`, `strict`, `custom-tool`) is sent a second time without the constraint, and the tool records
+whether the model then shows the behavior the constraint forbids, for example two calls, a call under `none`, or
+arguments that break the schema. A pass counts as evidence of enforcement only if that control was positive at
+least once; otherwise the pass is reported as not conclusive. JSON output adds
+`"control": {"runs": N, "positive": K}` to those checks and `summary.inconclusive_passes`.
 
 Every response is also scanned for raw template tokens such as `<tool_call>`, `[TOOL_CALLS]`, `<|python_tag|>` or
 `<|im_end|>`, which mean the server's parser missed something.

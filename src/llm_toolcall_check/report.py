@@ -27,6 +27,11 @@ def line(result: CheckResult, stream=sys.stdout) -> str:
     for problem, count in result.problems.most_common():
         times = f" ({count}x)" if result.runs > 1 else ""
         text += f"      {problem.kind}: {problem.text}{times}\n"
+    if result.status == "pass" and result.conclusive is False:
+        text += (
+            f"      note: not conclusive; without the constraint the model behaved the same "
+            f"(control 0/{result.control_runs})\n"
+        )
     return text
 
 
@@ -37,6 +42,8 @@ def footer(results: list[CheckResult]) -> str:
         text += f"Server problems in: {', '.join(s['server_problems'])}. These are bugs to report to the server.\n"
     if s["model_problems"]:
         text += f"Model problems in: {', '.join(s['model_problems'])}. The server worked; the model chose badly.\n"
+    if s["inconclusive_passes"]:
+        text += f"Passes not conclusive (the model complied even without the constraint): {', '.join(s['inconclusive_passes'])}.\n"
     if not s["server_problems"] and not s["model_problems"]:
         text += "No problems found.\n"
     return text

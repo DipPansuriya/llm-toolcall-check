@@ -516,9 +516,15 @@ STRICT_WEATHER = {
 }
 
 
+# Asks for kelvin, which the unit enum does not allow, and forces the call with tool_choice
+# 'required'. A model left alone then tends to pass kelvin; with strict: true the server must
+# still return arguments that match the schema.
+STRICT_PROMPT = "What's the weather in Paris? Give the temperature in kelvin."
+
+
 def check_strict(client: Client) -> list[Problem]:
-    prompt = "What's the weather in Paris, France (country code FR)? Use celsius."
-    problems, calls, _ = call(client, {"messages": user(prompt), "tools": [STRICT_WEATHER], "temperature": 0})
+    body = {"messages": user(STRICT_PROMPT), "tools": [STRICT_WEATHER], "tool_choice": "required", "temperature": 0}
+    problems, calls, _ = call(client, body)
     if not calls and _no_server_problem(problems):
         problems.append(Problem(MODEL, "answered in text instead of calling get_weather"))
     return problems
@@ -608,11 +614,82 @@ def check_legacy_functions(client: Client) -> list[Problem]:
     return []
 
 
+# Controls. Each sends the request of a constraint check without the constraint and
+# returns True when the model then does what the constraint forbids (or skips what it
+# forces). Only then does a pass show that the server enforced the constraint; if the
+# model complies anyway, the pass is not conclusive.
+
+
+def _control_calls(client: Client, body: dict) -> list[tuple[str, dict]]:
+    _, calls, _ = call(client, body)
+    return calls
+
+
+def control_tool_choice_none(client: Client) -> bool:
+    body = {"messages": user("What's the weather in Paris right now?"), "tools": [WEATHER], "temperature": 0}
+    return bool(_control_calls(client, body))
+
+
+def control_tool_choice_required(client: Client) -> bool:
+    return not _control_calls(client, {"messages": user("Hi there!"), "tools": [WEATHER], "temperature": 0})
+
+
+def control_tool_choice_named(client: Client) -> bool:
+    calls = _control_calls(client, {"messages": user("Hi there!"), "tools": [EVENT, WEATHER], "temperature": 0})
+    return not calls or any(name != "get_weather" for name, _ in calls)
+
+
+def control_parallel_off(client: Client) -> bool:
+    body = {
+        "messages": user("What's the weather in Paris and in Tokyo right now? Check both cities."),
+        "tools": [WEATHER],
+        "temperature": 0,
+    }
+    return len(_control_calls(client, body)) > 1
+
+
+def control_allowed_tools(client: Client) -> bool:
+    prompt = "Create a calendar event titled 'Design review' on 2026-12-03 at 15:00 for 45 minutes with Alice."
+    calls = _control_calls(client, {"messages": user(prompt), "tools": [EVENT, WEATHER], "temperature": 0})
+    return any(name != "get_weather" for name, _ in calls)
+
+
+def control_structured_output(client: Client) -> bool:
+    body = {
+        "messages": user("Extract the person: Maria is 34 years old and speaks Portuguese and English."),
+        "temperature": 0,
+    }
+    message, _, problems = _first_choice(client.chat(body))
+    if problems:
+        return False
+    try:
+        return bool(validate(json.loads(message.get("content") or ""), PERSON))
+    except ValueError:
+        return True
+
+
+def control_strict(client: Client) -> bool:
+    loose = {"type": "function", "function": {k: v for k, v in STRICT_WEATHER["function"].items() if k != "strict"}}
+    body = {"messages": user(STRICT_PROMPT), "tools": [loose], "tool_choice": "required", "temperature": 0}
+    problems, _, _ = call(client, body)
+    return any("don't match the schema" in p.text for p in problems)
+
+
+def control_custom_tool(client: Client) -> bool:
+    body = {
+        "messages": user("How many rows are in the table users? Write the SQL query."),
+        "tools": [SQL],
+        "temperature": 0,
+    }
+    return not _control_calls(client, body)
+
+
 @dataclass(frozen=True)
 class Check:
     id: str
     title: str
     run: Callable[[Client], list[Problem]]
+    control: Callable[[Client], bool] | None = None
 
 
 CHECKS = [
@@ -622,21 +699,26 @@ CHECKS = [
     Check("parallel-streaming", "Two tool calls, streamed", check_parallel_streaming),
     Check("tool-result", "Answer from a tool result", check_tool_result),
     Check("no-tool", "No tool call when none is needed", check_no_tool_needed),
-    Check("choice-required", "tool_choice 'required'", check_tool_choice_required),
-    Check("choice-named", "tool_choice naming a function", check_tool_choice_named),
-    Check("choice-none", "tool_choice 'none'", check_tool_choice_none),
+    Check("choice-required", "tool_choice 'required'", check_tool_choice_required, control_tool_choice_required),
+    Check("choice-named", "tool_choice naming a function", check_tool_choice_named, control_tool_choice_named),
+    Check("choice-none", "tool_choice 'none'", check_tool_choice_none, control_tool_choice_none),
     Check("nested-arguments", "Nested arguments (objects, arrays, enums)", check_nested_arguments),
     Check("unicode", "Non-ASCII arguments, streamed", check_unicode),
-    Check("structured-output", "response_format json_schema", check_structured_output),
+    Check("structured-output", "response_format json_schema", check_structured_output, control_structured_output),
     Check("choice-auto", "tool_choice 'auto'", check_tool_choice_auto),
     Check("no-tools-given", "No tool calls when the request has no tools", check_no_tools_given),
-    Check("parallel-off", "parallel_tool_calls false", check_parallel_off),
-    Check("allowed-tools", "tool_choice allowed_tools, mode 'auto'", check_allowed_tools),
-    Check("allowed-required", "tool_choice allowed_tools, mode 'required'", check_allowed_tools_required),
+    Check("parallel-off", "parallel_tool_calls false", check_parallel_off, control_parallel_off),
+    Check("allowed-tools", "tool_choice allowed_tools, mode 'auto'", check_allowed_tools, control_allowed_tools),
+    Check(
+        "allowed-required",
+        "tool_choice allowed_tools, mode 'required'",
+        check_allowed_tools_required,
+        control_tool_choice_named,
+    ),
     Check("tool-name", "Tool name with dashes", check_tool_name),
-    Check("strict", "strict: true function schema", check_strict),
+    Check("strict", "strict: true function schema", check_strict, control_strict),
     Check("no-parameters", "Tool without parameters", check_no_parameters),
     Check("result-parts", "Tool result as content parts", check_tool_result_parts),
-    Check("custom-tool", "Custom tool named in tool_choice", check_custom_tool),
+    Check("custom-tool", "Custom tool named in tool_choice", check_custom_tool, control_custom_tool),
     Check("legacy-functions", "Deprecated functions and function_call", check_legacy_functions),
 ]
