@@ -45,6 +45,14 @@ class Client:
         self.model = model
         self.api_key = api_key
         self.timeout = timeout
+        # When a list, every exchange is appended to it, tagged with `label` (the running check).
+        self.exchanges: list[dict] | None = None
+        self.label: str | None = None
+        self._payload: dict = {}
+
+    def _record(self, **reply) -> None:
+        if self.exchanges is not None:
+            self.exchanges.append({"check": self.label, "request": self._payload, **reply})
 
     def _open(self, body: dict):
         for _ in range(3):
@@ -73,7 +81,8 @@ class Client:
         return notes
 
     def _send(self, body: dict):
-        payload = json.dumps({"model": self.model, self.max_tokens_field: self.max_tokens, **body}).encode()
+        self._payload = {"model": self.model, self.max_tokens_field: self.max_tokens, **body}
+        payload = json.dumps(self._payload).encode()
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
@@ -106,16 +115,31 @@ class Client:
 
     def chat(self, body: dict) -> dict:
         try:
-            with self._open(body) as response:
-                raw = response.read()
-        except (http.client.HTTPException, ConnectionError) as error:
-            raise HTTPProblem(0, f"response was cut off ({type(error).__name__})") from None
-        try:
-            return json.loads(raw)
-        except ValueError:
-            raise HTTPProblem(response.status, f"response is not JSON: {raw[:200]!r}") from None
+            try:
+                with self._open(body) as response:
+                    raw = response.read()
+            except (http.client.HTTPException, ConnectionError) as error:
+                raise HTTPProblem(0, f"response was cut off ({type(error).__name__})") from None
+            try:
+                data = json.loads(raw)
+            except ValueError:
+                raise HTTPProblem(response.status, f"response is not JSON: {raw[:200]!r}") from None
+        except HTTPProblem as problem:
+            self._record(error={"status": problem.status, "body": problem.body})
+            raise
+        self._record(response=data)
+        return data
 
     def stream(self, body: dict) -> Stream:
+        try:
+            result = self._stream(body)
+        except HTTPProblem as problem:
+            self._record(error={"status": problem.status, "body": problem.body})
+            raise
+        self._record(stream=result.chunks, done=result.done, bad_lines=result.bad_lines)
+        return result
+
+    def _stream(self, body: dict) -> Stream:
         result = Stream()
         try:
             with self._open({**body, "stream": True}) as response:

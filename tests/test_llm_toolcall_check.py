@@ -266,3 +266,12 @@ def test_adapts_to_reasoning_model_restrictions(serve, capsys):
     ]
     assert all(keys == ["max_completion_tokens"] for keys in seen[3:])
     assert report["request_adjustments"] == ["sent max_completion_tokens instead of max_tokens", "left out temperature"]
+
+
+def test_save_exchanges_writes_request_and_reply_per_check(serve, capsys, tmp_path):
+    url = serve(good_server)
+    run_json(url, "-m", "x", "--only", "single,streaming", "--save-exchanges", str(tmp_path), capsys=capsys)
+    single = json.loads((tmp_path / "single.json").read_text())
+    streamed = json.loads((tmp_path / "streaming.json").read_text())
+    assert single[0]["request"]["tools"] and single[0]["response"]["choices"]
+    assert streamed[0]["request"]["stream"] is True and streamed[0]["done"] is True

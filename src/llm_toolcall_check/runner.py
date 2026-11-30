@@ -69,6 +69,7 @@ def run_checks(
 ) -> list[CheckResult]:
     results = []
     for check in checks:
+        client.label = check.id
         result = run_check(client, check, runs)
         results.append(result)
         if on_result:

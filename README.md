@@ -64,6 +64,7 @@ llm-toolcall-check --base-url http://gpu-box:8000/v1 --model Qwen/Qwen3-8B
 | `--fail-on-model` | Also exit 1 when only the model made mistakes |
 | `--timeout SECONDS` | Per request (default: 120) |
 | `--max-tokens N` | `max_tokens` sent with each request (default: 4096), so short server defaults don't cut replies off |
+| `--save-exchanges DIR` | Save every request and reply as `DIR/<check>.json`, to attach to bug reports |
 
 Exit codes: `0` no server problems, `1` server problems found, `2` the check could not run (for example the server
 is not reachable).
