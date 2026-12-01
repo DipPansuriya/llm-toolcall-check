@@ -120,9 +120,22 @@ Every response is also scanned for raw template tokens such as `<tool_call>`, `[
 
 ## Results across servers
 
-We ran all 23 checks against six servers with four model families (17 configurations), plus OpenAI's API as a
-reference. OpenAI passes every check. Every open configuration has between 3 and 23 server failures, and most of
-them are silent: the server returns HTTP 200 and ignores the option.
+The research study behind this tool is in a separate repository,
+[toolcall-conformance](https://github.com/DipPansuriya/toolcall-conformance), which contains the paper, every
+request and response, and the analysis scripts. That repository's `data/v4` dataset was produced with
+llm-toolcall-check 0.3.0 (23 checks, ten runs per check, control probes). The numbers below summarize that dataset.
+They are not a guarantee for other versions or models, so run the checker against your own setup.
+
+The study covers six servers and four model families (19 configurations in the main set). OpenAI's API is the
+reference: gpt-5-mini passes all 23 checks. gpt-4.1-mini passes 22; the exception is custom tools, which OpenAI
+documents for GPT-5 models only. Every open configuration has at least 3 server failures. In the 18 configurations
+other than mlx-lm with gpt-oss-20b, 107 of 414 configuration–check combinations fail:
+- 67 silently ignore the option. The server returns a successful response, but the option has no effect.
+- 28 are clear rejections.
+- 7 are broken output.
+- 5 are crashes.
+
+Every one of these failures happens in all ten runs.
 
 | Check | llama.cpp | LM Studio | mlx-lm | Ollama | SGLang | vLLM |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -131,15 +144,18 @@ them are silent: the server returns HTTP 200 and ignores the option.
 | choice-required | ✔ | ✖ ignored | ✖ ignored | ✖ ignored | ✔ | ✔ |
 | no-parameters | ✔ | ✔ | ✔ | ✖ lost call | ✔ | ✔ |
 | parallel-off | ✖ ignored | ✖ ignored | ✖ ignored | ✖ ignored | ✖ ignored | ✔ |
-| structured-output | ✔ | ✔ | ✖ ignored | ✖ rejected | ✔ | ✔ |
+| structured-output | ✔ | ✔ | ✖ ignored | ✖ ignored | ✔ | ✔ |
+| strict | ✔ | ✔ | ✔ | ✖ ignored | ✔ | ✔ |
 | allowed-tools | ✖ ignored | ✖ rejected | ✖ ignored | ✖ ignored | ✖ rejected | ✖ rejected |
 | custom-tool | ✖ HTTP 500 | ✖ rejected | ✖ broken | ✖ ignored | ✖ rejected | ✖ rejected |
 | legacy-functions | ✖ ignored | ✖ ignored | ✖ ignored | ✖ ignored | ✖ ignored | ✖ ignored |
 
-Worst result over the models tested, with mlx-lm's gpt-oss-20b run left out (mlx-lm does not parse gpt-oss output
-at all, so it fails every check). `allowed-required` matches `allowed-tools`; checks every server passes are left out. Versions: llama.cpp build 12774,
-LM Studio 0.4.29, mlx-lm 0.32.2, Ollama 0.40.19, SGLang 0.5.23, vLLM 0.34.0. The paper, every request and
-response, and the scripts are in [toolcall-conformance](https://github.com/DipPansuriya/toolcall-conformance).
+The table shows the worst result across the main-set models for each server. The mlx-lm gpt-oss-20b configuration
+is left out because mlx-lm does not parse gpt-oss output, so that configuration fails every check. The
+`allowed-required` row would match `allowed-tools`, and checks that every server passes are omitted. A ✔ on a
+constraint check means only that no failure was seen: the paper reports which passes have a conclusive control
+probe. Versions: llama.cpp build 12774, LM Studio 0.4.29, mlx-lm 0.32.2, Ollama 0.40.19, SGLang 0.5.23 and vLLM
+0.34.0. The exact model and image digests are in `data/v4/artifacts.json` in the study repository.
 
 Some of these are known upstream, for example [ollama#17921](https://github.com/ollama/ollama/issues/17921),
 [llama.cpp#30434](https://github.com/ggml-org/llama.cpp/pull/30434) and
